@@ -40,7 +40,7 @@ Parameters:
 
   GitHubUser:
     Type: String
-    Default: SudKul
+    Default: etapemejame
     Description: TODO - GitHub username or organization
     MinLength: 3
     MaxLength: 100
@@ -48,7 +48,7 @@ Parameters:
 
   CodeBuildDockerImage:
     Type: String
-    Default: aws/codebuild/standard:4.0
+    Default: aws/codebuild/standard:7.0
     Description: AWS CodeBuild Docker optimized image
     MinLength: 3
     MaxLength: 100
@@ -119,49 +119,164 @@ Resources:
         ZipFile: |
           import json
           import boto3
-          from botocore.vendored import requests
+          import urllib.request
+          import logging
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          client = boto3.client('iam')
+
+
           def handler(event, context):
-            response = {
-              'Status': 'SUCCESS',
-              "Reason": "See the details in CloudWatch Log Stream: " + context.log_stream_name,
-              'PhysicalResourceId': context.log_stream_name,
-              'StackId': event['StackId'],
-              'RequestId': event['RequestId'],
-              'LogicalResourceId': event['LogicalResourceId'],
-              'Data': {"Message": "Resource creation successful!"},
-            }
 
-            client = boto3.client('iam')
-            try:
-              if event['RequestType'] == 'Create':
-                kubectl_role_name = event['ResourceProperties']['KubectlRoleName']
-                build_role_arn = event['ResourceProperties']['CodeBuildServiceRoleArn']
+              response = {
+                  'Status': 'SUCCESS',
+                  'Reason': (
+                      'See the details in CloudWatch Log Stream: '
+                      + context.log_stream_name
+                  ),
+                  'PhysicalResourceId': event.get(
+                      'PhysicalResourceId',
+                      f"{event['StackId']}/{event['LogicalResourceId']}"
+                  ),
+                  'StackId': event['StackId'],
+                  'RequestId': event['RequestId'],
+                  'LogicalResourceId': event['LogicalResourceId'],
+                  'Data': {
+                      'Message': 'Resource operation successful!'
+                  }
+              }
 
-                assume = client.get_role(RoleName = kubectl_role_name)
-                assume_doc = assume['Role']['AssumeRolePolicyDocument']
-                roles = [ { 'Effect': 'Allow', 'Principal': { 'AWS': build_role_arn }, 'Action': 'sts:AssumeRole' } ]
+              try:
+                  request_type = event['RequestType']
 
-                for statement in assume_doc['Statement']:
-                  if 'AWS' in statement['Principal']:
-                    if statement['Principal']['AWS'].startswith('arn:aws:iam:'):
-                      roles.append(statement)
+                  logger.info("Request type: %s", request_type)
 
-                assume_doc['Statement'] = roles
-                update_response = client.update_assume_role_policy(RoleName = kubectl_role_name, PolicyDocument = json.dumps(assume_doc))
-            except Exception as e:
-              print(e)
-              response['Status'] = 'FAILED'
-              response["Reason"] = e
-              response['Data'] = {"Message": "Resource creation failed"}
+                  if request_type in ['Create', 'Update']:
 
-            response_body = json.dumps(response)
-            headers = {'content-type': '', "content-length": str(len(response_body)) }
-            put_response = requests.put(event['ResponseURL'], headers=headers, data=response_body)
-            return response
+                      kubectl_role_name = event['ResourceProperties'][
+                          'KubectlRoleName'
+                      ]
+
+                      build_role_arn = event['ResourceProperties'][
+                          'CodeBuildServiceRoleArn'
+                      ]
+
+                      # Retrieve the existing IAM role
+                      assume = client.get_role(
+                          RoleName=kubectl_role_name
+                      )
+
+                      assume_doc = assume['Role'][
+                          'AssumeRolePolicyDocument'
+                      ]
+
+                      statements = assume_doc.get('Statement', [])
+
+                      if isinstance(statements, dict):
+                          statements = [statements]
+
+                      # Define the new trust policy statement
+                      new_statement = {
+                          'Effect': 'Allow',
+                          'Principal': {
+                              'AWS': build_role_arn
+                          },
+                          'Action': 'sts:AssumeRole'
+                      }
+
+                      # Avoid adding duplicate statements
+                      if new_statement not in statements:
+
+                          statements.append(new_statement)
+
+                          assume_doc['Statement'] = statements
+
+                          client.update_assume_role_policy(
+                              RoleName=kubectl_role_name,
+                              PolicyDocument=json.dumps(assume_doc)
+                          )
+
+                          logger.info(
+                              "Trust policy updated for role: %s",
+                              kubectl_role_name
+                          )
+
+                      else:
+                          logger.info(
+                              "Trust policy statement already exists"
+                          )
+
+                      response['Data'] = {
+                          'Message': 'IAM trust policy updated successfully',
+                          'KubectlRoleName': kubectl_role_name,
+                          'CodeBuildServiceRoleArn': build_role_arn
+                      }
+
+                  elif request_type == 'Delete':
+
+                      # Preserve the existing IAM trust policy
+                      logger.info("Delete request received. No action taken.")
+
+                      response['Data'] = {
+                          'Message': 'Delete operation completed successfully'
+                      }
+
+                  else:
+                      raise ValueError(
+                          f"Unsupported request type: {request_type}"
+                      )
+
+              except Exception as e:
+
+                  logger.exception("Resource operation failed")
+
+                  response['Status'] = 'FAILED'
+                  response['Reason'] = str(e)[:512]
+
+                  response['Data'] = {
+                      'Message': 'Resource operation failed'
+                  }
+
+              # Serialize the CloudFormation response
+              response_body = json.dumps(response).encode('utf-8')
+
+              headers = {
+                  'content-type': '',
+                  'content-length': str(len(response_body))
+              }
+
+              # Send the response to CloudFormation
+              request = urllib.request.Request(
+                  url=event['ResponseURL'],
+                  data=response_body,
+                  headers=headers,
+                  method='PUT'
+              )
+
+              try:
+                  with urllib.request.urlopen(
+                      request,
+                      timeout=30
+                  ) as http_response:
+
+                      logger.info(
+                          "CloudFormation response status: %s",
+                          http_response.status
+                      )
+
+              except Exception:
+                  logger.exception(
+                      "Failed to send response to CloudFormation"
+                  )
+                  raise
+
+              return None
 
       Handler: index.handler
       Role: !GetAtt CustomResourceLambdaExecutionRole.Arn
-      Runtime: python3.7
+      Runtime: python3.13
       Timeout: 300
 
   CustomResourceLambdaExecutionRole:
