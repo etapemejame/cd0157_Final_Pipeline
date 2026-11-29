@@ -153,60 +153,28 @@ Resources:
 
                   logger.info("Request type: %s", request_type)
 
-                  if request_type in ['Create', 'Update']:
-
-                      kubectl_role_name = event['ResourceProperties'][
-                          'KubectlRoleName'
-                      ]
-
-                      build_role_arn = event['ResourceProperties'][
-                          'CodeBuildServiceRoleArn'
-                      ]
+                  if request_type == 'Create' or request_type == 'Update':
+                      kubectl_role_name = event['ResourceProperties']['KubectlRoleName']
+                      build_role_arn = event['ResourceProperties']['CodeBuildServiceRoleArn']
 
                       # Retrieve the existing IAM role
-                      assume = client.get_role(
-                          RoleName=kubectl_role_name
-                      )
-
-                      assume_doc = assume['Role'][
-                          'AssumeRolePolicyDocument'
-                      ]
-
+                      assume = client.get_role(RoleName = kubectl_role_name)
+                      assume_doc = assume['Role']['AssumeRolePolicyDocument']
+                      roles = [ { 'Effect': 'Allow', 'Principal': { 'AWS': build_role_arn }, 'Action': 'sts:AssumeRole' } ]
                       statements = assume_doc.get('Statement', [])
 
-                      if isinstance(statements, dict):
-                          statements = [statements]
-
-                      # Define the new trust policy statement
-                      new_statement = {
-                          'Effect': 'Allow',
-                          'Principal': {
-                              'AWS': build_role_arn
-                          },
-                          'Action': 'sts:AssumeRole'
-                      }
-
-                      # Avoid adding duplicate statements
-                      if new_statement not in statements:
-
-                          statements.append(new_statement)
-
-                          assume_doc['Statement'] = statements
-
-                          client.update_assume_role_policy(
-                              RoleName=kubectl_role_name,
-                              PolicyDocument=json.dumps(assume_doc)
-                          )
-
-                          logger.info(
-                              "Trust policy updated for role: %s",
-                              kubectl_role_name
-                          )
-
-                      else:
-                          logger.info(
-                              "Trust policy statement already exists"
-                          )
+                      for statement in assume_doc['Statement']:
+                          if 'AWS' in statement['Principal']:
+                              if statement['Principal']['AWS'].startswith('arn:aws:iam:'):
+                                  roles.append(statement)
+              
+                      assume_doc['Statement'] = roles
+                      client.update_assume_role_policy(RoleName = kubectl_role_name, PolicyDocument = json.dumps(assume_doc))
+                      
+                      logger.info(
+                          "Trust policy updated for role: %s",
+                          kubectl_role_name
+                      )
 
                       response['Data'] = {
                           'Message': 'IAM trust policy updated successfully',
@@ -215,14 +183,11 @@ Resources:
                       }
 
                   elif request_type == 'Delete':
-
                       # Preserve the existing IAM trust policy
                       logger.info("Delete request received. No action taken.")
-
                       response['Data'] = {
                           'Message': 'Delete operation completed successfully'
                       }
-
                   else:
                       raise ValueError(
                           f"Unsupported request type: {request_type}"
