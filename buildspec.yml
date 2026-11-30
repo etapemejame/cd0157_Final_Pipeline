@@ -45,7 +45,25 @@ phases:
       - docker push $REPOSITORY_URI:$TAG
       - echo $EKS_CLUSTER_NAME
       - echo $EKS_KUBECTL_ROLE_ARN
-      - aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --role-arn $EKS_KUBECTL_ROLE_ARN
+      - echo "Checking CodeBuild identity"
+      - aws sts get-caller-identity
+      - echo "Testing IAM role assumption" # Testing role assumption by CodeBuild service role
+      - aws sts assume-role --role-arn "$EKS_KUBECTL_ROLE_ARN" --role-session-name CodeBuildTest --query "AssumedRoleUser.Arn" --output text
+      - echo "Configuring EKS kubeconfig" # Configure EKS CodeBuild credentials
+      - |
+        aws eks update-kubeconfig \
+          --name "$EKS_CLUSTER_NAME" \
+          --region "$AWS_REGION" \
+          --role-arn "$EKS_KUBECTL_ROLE_ARN"
+      # - aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --role-arn $EKS_KUBECTL_ROLE_ARN
+      - echo "Testing EKS authentication"
+      - kubectl auth whoami
+      - kubectl get pods -n "$K8S_NAMESPACE"
+
+      - echo "Checking deployment permissions"
+      - kubectl auth can-i create deployments -n "$K8S_NAMESPACE"
+      - kubectl auth can-i patch deployments -n "$K8S_NAMESPACE"
+      
       - kubectl apply -f deployment.yml 
       - printf '[{"name":"eksctl-demo","imageUri":"%s"}]' $REPOSITORY_URI:$TAG > build.json
 artifacts:
